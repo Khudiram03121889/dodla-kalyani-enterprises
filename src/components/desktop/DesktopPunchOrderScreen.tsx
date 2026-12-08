@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -51,6 +51,12 @@ export const DesktopPunchOrderScreen: React.FC = () => {
   const [orderQuantities, setOrderQuantities] = useState<Record<string, number>>({});
   const [isPunching, setIsPunching] = useState(false);
   const [successOrder, setSuccessOrder] = useState<Order | null>(null);
+  const isPunchingRef = useRef(false);
+  const pendingClientOrderIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    pendingClientOrderIdRef.current = null;
+  }, [orderQuantities, selectedShopId]);
 
   // Modals
   const [addShopVisible, setAddShopVisible] = useState(false);
@@ -140,6 +146,8 @@ export const DesktopPunchOrderScreen: React.FC = () => {
   };
 
   const handlePunch = async () => {
+    if (isPunchingRef.current) return;
+
     if (!activeShop) {
       if (typeof window !== 'undefined') window.alert('Please select a party/shop first.');
       else Alert.alert('Select Shop', 'Please select a shop before punching an order.');
@@ -159,9 +167,27 @@ export const DesktopPunchOrderScreen: React.FC = () => {
       return;
     }
 
+    for (const item of itemsToPunch) {
+      if (item.qty > item.product.stock_qty) {
+        const msg = `Cannot punch order. "${item.product.name}" quantity (${item.qty}) exceeds available stock (${item.product.stock_qty}).`;
+        if (typeof window !== 'undefined') window.alert(msg);
+        else Alert.alert('Stock Violation', msg);
+        return;
+      }
+    }
+
+    if (!pendingClientOrderIdRef.current) {
+      pendingClientOrderIdRef.current = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+        const r = (Math.random() * 16) | 0;
+        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+      });
+    }
+
+    isPunchingRef.current = true;
     setIsPunching(true);
     try {
       const order = await punchOrder({
+        clientOrderId: pendingClientOrderIdRef.current,
         company: effectiveCompany,
         routeId: activeRoute?.id || selectedRouteId,
         routeName: activeRoute?.name || 'Default Route',
@@ -172,12 +198,14 @@ export const DesktopPunchOrderScreen: React.FC = () => {
         items: itemsToPunch,
       });
 
+      pendingClientOrderIdRef.current = null;
       setSuccessOrder(order);
       setOrderQuantities({});
     } catch (err: any) {
       if (typeof window !== 'undefined') window.alert(`Error punching order: ${err.message || err}`);
       else Alert.alert('Punch Failed', err.message || 'Could not record order.');
     } finally {
+      isPunchingRef.current = false;
       setIsPunching(false);
     }
   };

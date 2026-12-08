@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS dodla_orders (
   round_off NUMERIC(10,2) NOT NULL DEFAULT 0.00,
   grand_total NUMERIC(10,2) NOT NULL DEFAULT 0.00 CHECK (grand_total >= 0),
   status TEXT CHECK (status IN ('pending', 'printed')) NOT NULL DEFAULT 'pending',
+  client_order_id UUID UNIQUE,
   printed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT now()
 );
@@ -145,6 +146,9 @@ CREATE POLICY "Allow public all dodla_products" ON dodla_products FOR ALL USING 
 CREATE POLICY "Allow public all dodla_orders" ON dodla_orders FOR ALL USING (true);
 CREATE POLICY "Allow public all dodla_order_items" ON dodla_order_items FOR ALL USING (true);
 
+-- Ensure idempotency column exists on pre-existing deployments
+ALTER TABLE dodla_orders ADD COLUMN IF NOT EXISTS client_order_id UUID UNIQUE;
+
 -- 9. Production Hardened punch_dodla_order Stored Procedure
 CREATE OR REPLACE FUNCTION punch_dodla_order(
   p_order jsonb,
@@ -164,9 +168,52 @@ DECLARE
   v_curr_stock int;
   v_prod_uom varchar(20);
   v_company text;
-  v_prod_uom varchar(20);
+  v_client_order_id uuid;
+  v_existing_id uuid;
+  v_existing_order_no text;
+  v_existing_invoice_no text;
 BEGIN
   v_company := COALESCE(NULLIF(TRIM(p_order->>'company'), ''), 'Dodla');
+
+  -- Idempotency guard: prevent duplicate invoices on retries or double-taps
+  IF (p_order->>'client_order_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    v_client_order_id := (p_order->>'client_order_id')::uuid;
+    SELECT id, order_no, invoice_no INTO v_existing_id, v_existing_order_no, v_existing_invoice_no
+    FROM dodla_orders
+    WHERE client_order_id = v_client_order_id
+    LIMIT 1;
+
+    IF v_existing_id IS NOT NULL THEN
+      RETURN jsonb_build_object(
+        'id', v_existing_id,
+        'order_no', v_existing_order_no,
+        'invoice_no', v_existing_invoice_no,
+        'company', v_company,
+        'status', 'duplicate_ignored'
+      );
+    END IF;
+  END IF;
+
+  -- Fallback short-window guard for legacy clients without client_order_id
+  SELECT id, order_no, invoice_no INTO v_existing_id, v_existing_order_no, v_existing_invoice_no
+  FROM dodla_orders
+  WHERE shop_id = (p_order->>'shop_id')::uuid
+    AND executive_name = (p_order->>'executive_name')
+    AND total_qty = GREATEST(0, (p_order->>'total_qty')::int)
+    AND grand_total = (p_order->>'grand_total')::numeric
+    AND created_at >= now() - interval '5 seconds'
+  ORDER BY created_at DESC
+  LIMIT 1;
+
+  IF v_existing_id IS NOT NULL THEN
+    RETURN jsonb_build_object(
+      'id', v_existing_id,
+      'order_no', v_existing_order_no,
+      'invoice_no', v_existing_invoice_no,
+      'company', v_company,
+      'status', 'duplicate_ignored'
+    );
+  END IF;
 
   -- Shared sequential invoice numbering across Dodla & Gopal (KD for Dodla)
   v_invoice_no := 'KD-2627-' || lpad(nextval('shared_invoice_no_seq')::text, 6, '0');
@@ -185,7 +232,7 @@ BEGIN
     shop_gstin, shop_fssai, shop_incharge,
     executive_id, executive_name, executive_phone,
     total_qty, taxable_amount, cgst_amount, sgst_amount,
-    total_gst, round_off, grand_total, status
+    total_gst, round_off, grand_total, status, client_order_id
   ) VALUES (
     v_order_no,
     v_invoice_no,
@@ -209,7 +256,8 @@ BEGIN
     (p_order->>'total_gst')::numeric,
     (p_order->>'round_off')::numeric,
     (p_order->>'grand_total')::numeric,
-    'pending'
+    'pending',
+    v_client_order_id
   ) RETURNING id INTO v_order_id;
 
   FOR v_item IN SELECT * FROM jsonb_array_elements(p_items)
@@ -348,6 +396,7 @@ CREATE TABLE IF NOT EXISTS public.gopal_orders (
   round_off NUMERIC(10,2) NOT NULL DEFAULT 0.00,
   grand_total NUMERIC(10,2) NOT NULL DEFAULT 0.00 CHECK (grand_total >= 0),
   status TEXT NOT NULL DEFAULT 'pending',
+  client_order_id UUID UNIQUE,
   printed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ DEFAULT now()
 );
@@ -369,6 +418,9 @@ CREATE TABLE IF NOT EXISTS public.gopal_order_items (
   total_amount NUMERIC(10,2) NOT NULL DEFAULT 0.00 CHECK (total_amount >= 0)
 );
 
+-- Ensure idempotency column exists on pre-existing deployments
+ALTER TABLE gopal_orders ADD COLUMN IF NOT EXISTS client_order_id UUID UNIQUE;
+
 -- 16. Gopal Order Punch Stored Procedure
 CREATE OR REPLACE FUNCTION public.punch_gopal_order(p_order jsonb, p_items jsonb)
 RETURNS jsonb
@@ -385,7 +437,48 @@ DECLARE
   v_invoice_no text;
   v_curr_stock int;
   v_prod_uom varchar(20);
+  v_client_order_id uuid;
+  v_existing_id uuid;
+  v_existing_order_no text;
+  v_existing_invoice_no text;
 BEGIN
+  -- Idempotency guard: prevent duplicate invoices on retries or double-taps
+  IF (p_order->>'client_order_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    v_client_order_id := (p_order->>'client_order_id')::uuid;
+    SELECT id, order_no, invoice_no INTO v_existing_id, v_existing_order_no, v_existing_invoice_no
+    FROM gopal_orders
+    WHERE client_order_id = v_client_order_id
+    LIMIT 1;
+
+    IF v_existing_id IS NOT NULL THEN
+      RETURN jsonb_build_object(
+        'id', v_existing_id,
+        'order_no', v_existing_order_no,
+        'invoice_no', v_existing_invoice_no,
+        'status', 'duplicate_ignored'
+      );
+    END IF;
+  END IF;
+
+  -- Fallback short-window guard for legacy clients without client_order_id
+  SELECT id, order_no, invoice_no INTO v_existing_id, v_existing_order_no, v_existing_invoice_no
+  FROM gopal_orders
+  WHERE shop_id = (p_order->>'shop_id')::uuid
+    AND executive_name = (p_order->>'executive_name')
+    AND total_qty = GREATEST(0, (p_order->>'total_qty')::int)
+    AND grand_total = (p_order->>'grand_total')::numeric
+    AND created_at >= now() - interval '5 seconds'
+  ORDER BY created_at DESC
+  LIMIT 1;
+
+  IF v_existing_id IS NOT NULL THEN
+    RETURN jsonb_build_object(
+      'id', v_existing_id,
+      'order_no', v_existing_order_no,
+      'invoice_no', v_existing_invoice_no,
+      'status', 'duplicate_ignored'
+    );
+  END IF;
   -- Shared sequential invoice numbering across Dodla & Gopal (KG for Gopal)
   v_invoice_no := 'KG-2627-' || lpad(nextval('shared_invoice_no_seq')::text, 6, '0');
   v_order_no := v_invoice_no;
@@ -402,7 +495,7 @@ BEGIN
     shop_gstin, shop_fssai, shop_incharge,
     executive_id, executive_name, executive_phone,
     total_qty, taxable_amount, cgst_amount, sgst_amount,
-    total_gst, round_off, grand_total, status
+    total_gst, round_off, grand_total, status, client_order_id
   ) VALUES (
     v_order_no,
     v_invoice_no,
@@ -425,7 +518,8 @@ BEGIN
     (p_order->>'total_gst')::numeric,
     (p_order->>'round_off')::numeric,
     (p_order->>'grand_total')::numeric,
-    'pending'
+    'pending',
+    v_client_order_id
   ) RETURNING id INTO v_order_id;
 
   FOR v_item IN SELECT * FROM jsonb_array_elements(p_items)

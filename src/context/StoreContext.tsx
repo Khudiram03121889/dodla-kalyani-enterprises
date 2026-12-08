@@ -39,6 +39,7 @@ interface StoreContextType {
   deleteProduct: (id: string) => Promise<void>;
   updateStock: (productId: string, newStockQty: number) => Promise<void>;
   punchOrder: (params: {
+    clientOrderId?: string;
     routeId: string;
     routeName: string;
     shop: Shop;
@@ -52,6 +53,7 @@ interface StoreContextType {
     orderId: string,
     items: { product: Product; qty: number }[]
   ) => Promise<Order>;
+  deleteOrder: (orderId: string) => Promise<void>;
   markOrderAsPrinted: (orderId: string) => Promise<void>;
   clearAllOrders: () => Promise<void>;
   refreshData: () => Promise<void>;
@@ -708,6 +710,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // ORDER ACTIONS
   // ----------------------------------------------------
   const punchOrder = async (params: {
+    clientOrderId?: string;
     routeId: string;
     routeName: string;
     shop: Shop;
@@ -719,6 +722,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }): Promise<Order> => {
     const isGopalShop = gopalShops.some((s) => s.id === params.shop.id);
     const target: CompanyDivision = isGopalShop ? 'Gopal Chips' : resolveCompany(params.company || params.shop.company);
+    const clientOrderId = params.clientOrderId || generateUUID();
 
     const taxCalc = calculateOrderTax(
       params.items.map((i) => ({ qty: i.qty, rate: i.product.rate, gstRate: i.product.gst_rate }))
@@ -798,91 +802,103 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       items: orderItems,
     };
 
+    let isDuplicateIgnored = false;
     if (isSupabaseConfigured() && supabase) {
-      try {
-        const orderPayload = {
-          order_no: newOrder.order_no,
-          invoice_no: newOrder.invoice_no,
-          route_id: newOrder.route_id,
-          route_name: newOrder.route_name,
-          shop_id: newOrder.shop_id,
-          shop_name: newOrder.shop_name,
-          shop_phone: newOrder.shop_phone,
-          shop_address: newOrder.shop_address,
-          shop_gstin: newOrder.shop_gstin || null,
-          shop_fssai: newOrder.shop_fssai || null,
-          shop_incharge: newOrder.shop_incharge || null,
-          executive_id: newOrder.executive_id && !newOrder.executive_id.startsWith('usr_') ? newOrder.executive_id : null,
-          executive_name: newOrder.executive_name,
-          executive_phone: newOrder.executive_phone,
-          total_qty: newOrder.total_qty,
-          taxable_amount: newOrder.taxable_amount,
-          cgst_amount: newOrder.cgst_amount,
-          sgst_amount: newOrder.sgst_amount,
-          total_gst: newOrder.total_gst,
-          round_off: newOrder.round_off,
-          grand_total: newOrder.grand_total,
-        };
+      const orderPayload = {
+        client_order_id: clientOrderId,
+        order_no: newOrder.order_no,
+        invoice_no: newOrder.invoice_no,
+        route_id: newOrder.route_id,
+        route_name: newOrder.route_name,
+        shop_id: newOrder.shop_id,
+        shop_name: newOrder.shop_name,
+        shop_phone: newOrder.shop_phone,
+        shop_address: newOrder.shop_address,
+        shop_gstin: newOrder.shop_gstin || null,
+        shop_fssai: newOrder.shop_fssai || null,
+        shop_incharge: newOrder.shop_incharge || null,
+        executive_id: newOrder.executive_id && !newOrder.executive_id.startsWith('usr_') ? newOrder.executive_id : null,
+        executive_name: newOrder.executive_name,
+        executive_phone: newOrder.executive_phone,
+        total_qty: newOrder.total_qty,
+        taxable_amount: newOrder.taxable_amount,
+        cgst_amount: newOrder.cgst_amount,
+        sgst_amount: newOrder.sgst_amount,
+        total_gst: newOrder.total_gst,
+        round_off: newOrder.round_off,
+        grand_total: newOrder.grand_total,
+      };
 
-        const itemsPayload = orderItems.map((oi) => ({
-          product_id: oi.product_id,
-          product_name: oi.product_name,
-          category_name: oi.category_name,
-          hsn_code: oi.hsn_code,
-          uom: oi.uom || 'box',
-          qty: oi.qty,
-          rate: oi.rate,
-          taxable_amount: oi.taxable_amount,
-          gst_rate: oi.gst_rate,
-          gst_amount: oi.gst_amount,
-          total_amount: oi.total_amount,
-        }));
+      const itemsPayload = orderItems.map((oi) => ({
+        product_id: oi.product_id,
+        product_name: oi.product_name,
+        category_name: oi.category_name,
+        hsn_code: oi.hsn_code,
+        uom: oi.uom || 'box',
+        qty: oi.qty,
+        rate: oi.rate,
+        taxable_amount: oi.taxable_amount,
+        gst_rate: oi.gst_rate,
+        gst_amount: oi.gst_amount,
+        total_amount: oi.total_amount,
+      }));
 
-        const rpcName = target === 'Gopal Chips' ? 'punch_gopal_order' : 'punch_dodla_order';
-        const { data: rpcRes, error: rpcErr } = await supabase.rpc(rpcName, {
-          p_order: orderPayload,
-          p_items: itemsPayload,
-        });
+      const rpcName = target === 'Gopal Chips' ? 'punch_gopal_order' : 'punch_dodla_order';
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc(rpcName, {
+        p_order: orderPayload,
+        p_items: itemsPayload,
+      });
 
-        if (rpcRes && rpcRes.id && !rpcErr) {
-          orderId = rpcRes.id;
-          newOrder.id = rpcRes.id;
-          if (rpcRes.invoice_no) {
-            const prefix = target === 'Gopal Chips' ? 'KG' : 'KD';
-            const numPart = rpcRes.invoice_no.match(/(\d+)$/)?.[1];
-            newOrder.invoice_no = numPart ? `${prefix}-2627-${numPart}` : rpcRes.invoice_no;
-            newOrder.order_no = newOrder.invoice_no;
-          }
-          newOrder.items.forEach((it) => {
-            it.order_id = rpcRes.id;
-          });
-        }
-      } catch (e) {
-        console.warn('Supabase atomic order punch error:', e);
+      if (rpcErr || !rpcRes || !rpcRes.id) {
+        console.error('Supabase atomic order punch error:', rpcErr);
+        throw new Error(rpcErr?.message || 'Failed to punch order to database. Please check connection and try again.');
       }
+
+      isDuplicateIgnored = rpcRes.status === 'duplicate_ignored';
+      orderId = rpcRes.id;
+      newOrder.id = rpcRes.id;
+      if (rpcRes.invoice_no) {
+        const prefix = target === 'Gopal Chips' ? 'KG' : 'KD';
+        const numPart = rpcRes.invoice_no.match(/(\d+)$/)?.[1];
+        newOrder.invoice_no = numPart ? `${prefix}-2627-${numPart}` : rpcRes.invoice_no;
+        newOrder.order_no = newOrder.invoice_no;
+      }
+      newOrder.items.forEach((it) => {
+        it.order_id = rpcRes.id;
+      });
     }
 
-    // Deduct stock in target company products
-    if (target === 'Gopal Chips') {
-      const updProds = gopalProducts.map((p) => {
-        const ordItem = params.items.find((i) => i.product.id === p.id);
-        return ordItem ? { ...p, stock_qty: Math.max(0, p.stock_qty - ordItem.qty) } : p;
-      });
-      setGopalProducts(updProds);
-      await AsyncStorage.setItem(STORAGE_KEYS.GOPAL_PRODUCTS, JSON.stringify(updProds));
+    if (isDuplicateIgnored) {
+      const existingList = target === 'Gopal Chips' ? gopalOrders : dodlaOrders;
+      const existing = existingList.find((o) => o.id === newOrder.id);
+      if (existing) return existing;
+    }
 
-      const updOrders = [newOrder, ...gopalOrders];
+    // Deduct stock in target company products (skip if server ignored a duplicate retry)
+    if (target === 'Gopal Chips') {
+      if (!isDuplicateIgnored) {
+        const updProds = gopalProducts.map((p) => {
+          const ordItem = params.items.find((i) => i.product.id === p.id);
+          return ordItem ? { ...p, stock_qty: Math.max(0, p.stock_qty - ordItem.qty) } : p;
+        });
+        setGopalProducts(updProds);
+        await AsyncStorage.setItem(STORAGE_KEYS.GOPAL_PRODUCTS, JSON.stringify(updProds));
+      }
+
+      const updOrders = [newOrder, ...gopalOrders.filter((o) => o.id !== newOrder.id)];
       setGopalOrders(updOrders);
       await AsyncStorage.setItem(STORAGE_KEYS.GOPAL_ORDERS, JSON.stringify(updOrders));
     } else {
-      const updProds = dodlaProducts.map((p) => {
-        const ordItem = params.items.find((i) => i.product.id === p.id);
-        return ordItem ? { ...p, stock_qty: Math.max(0, p.stock_qty - ordItem.qty) } : p;
-      });
-      setDodlaProducts(updProds);
-      await AsyncStorage.setItem(STORAGE_KEYS.DODLA_PRODUCTS, JSON.stringify(updProds));
+      if (!isDuplicateIgnored) {
+        const updProds = dodlaProducts.map((p) => {
+          const ordItem = params.items.find((i) => i.product.id === p.id);
+          return ordItem ? { ...p, stock_qty: Math.max(0, p.stock_qty - ordItem.qty) } : p;
+        });
+        setDodlaProducts(updProds);
+        await AsyncStorage.setItem(STORAGE_KEYS.DODLA_PRODUCTS, JSON.stringify(updProds));
+      }
 
-      const updOrders = [newOrder, ...dodlaOrders];
+      const updOrders = [newOrder, ...dodlaOrders.filter((o) => o.id !== newOrder.id)];
       setDodlaOrders(updOrders);
       await AsyncStorage.setItem(STORAGE_KEYS.DODLA_ORDERS, JSON.stringify(updOrders));
     }
@@ -947,8 +963,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     if (isSupabaseConfigured() && supabase) {
-      await supabase.from(itemTable).delete().eq('order_id', orderId);
-      await supabase.from(orderTable).update({
+      const { error: delErr } = await supabase.from(itemTable).delete().eq('order_id', orderId);
+      if (delErr) throw new Error(delErr.message || 'Failed to update order items.');
+
+      const { error: updErr } = await supabase.from(orderTable).update({
         total_qty: updatedOrder.total_qty,
         taxable_amount: updatedOrder.taxable_amount,
         cgst_amount: updatedOrder.cgst_amount,
@@ -957,6 +975,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         round_off: updatedOrder.round_off,
         grand_total: updatedOrder.grand_total,
       }).eq('id', orderId);
+      if (updErr) throw new Error(updErr.message || 'Failed to update order totals.');
 
       const itemsInsertPayload = updatedOrderItems.map((oi) => ({
         order_id: orderId,
@@ -972,7 +991,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         gst_amount: oi.gst_amount,
         total_amount: oi.total_amount,
       }));
-      await supabase.from(itemTable).insert(itemsInsertPayload);
+      const { error: insErr } = await supabase.from(itemTable).insert(itemsInsertPayload);
+      if (insErr) throw new Error(insErr.message || 'Failed to insert updated order items.');
     }
 
     if (isGopal) {
@@ -988,13 +1008,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return updatedOrder;
   };
 
+  const deleteOrder = async (orderId: string): Promise<void> => {
+    const isGopal = gopalOrders.some((o) => o.id === orderId);
+    const tableName = isGopal ? 'gopal_orders' : 'dodla_orders';
+
+    if (isSupabaseConfigured() && supabase) {
+      const { error } = await supabase.from(tableName).delete().eq('id', orderId);
+      if (error) {
+        console.error(`Supabase ${tableName} delete error:`, error);
+        throw new Error(error.message || `Failed to delete order in ${tableName}`);
+      }
+    }
+
+    if (isGopal) {
+      const updated = gopalOrders.filter((o) => o.id !== orderId);
+      setGopalOrders(updated);
+      await AsyncStorage.setItem(STORAGE_KEYS.GOPAL_ORDERS, JSON.stringify(updated));
+    } else {
+      const updated = dodlaOrders.filter((o) => o.id !== orderId);
+      setDodlaOrders(updated);
+      await AsyncStorage.setItem(STORAGE_KEYS.DODLA_ORDERS, JSON.stringify(updated));
+    }
+  };
+
   const markOrderAsPrinted = async (orderId: string): Promise<void> => {
     const isGopal = gopalOrders.some((o) => o.id === orderId);
     const tableName = isGopal ? 'gopal_orders' : 'dodla_orders';
     const now = new Date().toISOString();
 
     if (isSupabaseConfigured() && supabase) {
-      await supabase.from(tableName).update({ printed_at: now, status: 'printed' }).eq('id', orderId);
+      const { error } = await supabase.from(tableName).update({ printed_at: now, status: 'printed' }).eq('id', orderId);
+      if (error) {
+        console.error(`Supabase ${tableName} markOrderAsPrinted error:`, error);
+        throw new Error(error.message || 'Failed to mark order as printed.');
+      }
     }
 
     if (isGopal) {
@@ -1010,8 +1057,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const clearAllOrders = async (): Promise<void> => {
     if (isSupabaseConfigured() && supabase) {
-      await supabase.from('dodla_orders').delete().neq('id', '00000000-0000-0000-0000-000000000000');
-      await supabase.from('gopal_orders').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+      const [dRes, gRes] = await Promise.all([
+        supabase.from('dodla_orders').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
+        supabase.from('gopal_orders').delete().neq('id', '00000000-0000-0000-0000-000000000000'),
+      ]);
+      if (dRes.error) throw new Error(dRes.error.message || 'Failed to clear Dodla orders.');
+      if (gRes.error) throw new Error(gRes.error.message || 'Failed to clear Gopal orders.');
     }
     setDodlaOrders([]);
     setGopalOrders([]);
@@ -1100,6 +1151,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateStock,
         punchOrder,
         updateOrder,
+        deleteOrder,
         markOrderAsPrinted,
         clearAllOrders,
         refreshData,

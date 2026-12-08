@@ -37,7 +37,7 @@ type SortColumn =
   | 'amount';
 
 export const DesktopSalesDashboard: React.FC = () => {
-  const { routes, orders, categories, products, shops, markOrderAsPrinted, refreshData, clearAllOrders } = useStore();
+  const { routes, orders, categories, products, shops, markOrderAsPrinted, deleteOrder, refreshData, clearAllOrders } = useStore();
 
   const [selectedCompany, setSelectedCompany] = useState<'ALL' | 'Dodla' | 'Gopal Chips'>('ALL');
   const [selectedRouteId, setSelectedRouteId] = useState<string>('ALL');
@@ -256,6 +256,30 @@ export const DesktopSalesDashboard: React.FC = () => {
       }
     }
     setIsGeneratingPdf(false);
+  };
+
+  const handleDeleteOrder = (ord: Order) => {
+    const confirmMsg = `Delete invoice ${ord.invoice_no} (${ord.shop_name} - ${formatCurrency(ord.grand_total)})?`;
+    const executeDelete = async () => {
+      try {
+        await deleteOrder(ord.id);
+        setSelectedOrderIds((prev) => prev.filter((id) => id !== ord.id));
+      } catch (err: any) {
+        if (typeof window !== 'undefined') window.alert(err?.message || 'Failed to delete order.');
+        else Alert.alert('Delete Failed', err?.message || 'Failed to delete order.');
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      if (window.confirm(confirmMsg)) {
+        executeDelete();
+      }
+    } else {
+      Alert.alert('Delete Invoice', confirmMsg, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: executeDelete },
+      ]);
+    }
   };
 
   const handleClearOrders = () => {
@@ -570,7 +594,7 @@ export const DesktopSalesDashboard: React.FC = () => {
             <View style={[styles.thCell, { width: 90, justifyContent: 'center' }]}>
               <Text style={styles.thText}>Status</Text>
             </View>
-            <View style={[styles.thCell, { width: 130, justifyContent: 'center' }]}>
+            <View style={[styles.thCell, { width: 170, justifyContent: 'center' }]}>
               <Text style={styles.thText}>Actions</Text>
             </View>
           </View>
@@ -645,7 +669,7 @@ export const DesktopSalesDashboard: React.FC = () => {
               />
             </View>
             <View style={[styles.searchCell, { width: 90 }]} />
-            <View style={[styles.searchCell, { width: 130 }]} />
+            <View style={[styles.searchCell, { width: 170 }]} />
           </View>
 
           {/* Table Body */}
@@ -767,7 +791,7 @@ export const DesktopSalesDashboard: React.FC = () => {
                       </Text>
                     </View>
                   </View>
-                  <View style={[styles.tdCell, { width: 130, justifyContent: 'center', gap: 6 }]}>
+                  <View style={[styles.tdCell, { width: 170, justifyContent: 'center', gap: 6 }]}>
                     <TouchableOpacity
                       style={styles.actionViewBtn}
                       onPress={() => setPreviewOrder(ord)}
@@ -779,6 +803,12 @@ export const DesktopSalesDashboard: React.FC = () => {
                       onPress={() => setEditingOrder(ord)}
                     >
                       <Text style={styles.actionBtnText}>✏️ Edit</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.actionDeleteBtn}
+                      onPress={() => handleDeleteOrder(ord)}
+                    >
+                      <Text style={styles.actionDeleteBtnText}>🗑️</Text>
                     </TouchableOpacity>
                   </View>
                 </View>
@@ -1303,6 +1333,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 6,
+  },
+  actionDeleteBtn: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 6,
+  },
+  actionDeleteBtnText: {
+    fontSize: 11,
   },
   actionBtnText: {
     fontSize: 11,

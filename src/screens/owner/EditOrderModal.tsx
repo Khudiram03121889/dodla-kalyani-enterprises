@@ -25,9 +25,18 @@ interface EditOrderModalProps {
 }
 
 interface EditItemRow {
+  rowKey: string;
   product: Product;
   qty: number;
 }
+
+const showAlert = (title: string, message: string) => {
+  if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+    window.alert(`${title}: ${message}`);
+  } else {
+    Alert.alert(title, message);
+  }
+};
 
 export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   visible,
@@ -45,18 +54,20 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
   // Initialize item rows whenever order changes
   useEffect(() => {
     if (order && visible) {
-      const initialRows: EditItemRow[] = (order.items || []).map((oi) => {
+      const initialRows: EditItemRow[] = (order.items || []).map((oi, idx) => {
         const existingProd = products.find((p) => p.id === oi.product_id) || {
-          id: oi.product_id,
+          id: oi.product_id || `custom-${idx}`,
           name: oi.product_name,
           category_id: '',
-          hsn_code: oi.hsn_code || '04029990',
+          hsn_code: oi.hsn_code || (order.company === 'Gopal Chips' ? '20052000' : '22029990'),
           uom: oi.uom || 'box',
           rate: oi.rate,
           stock_qty: 9999,
           gst_rate: oi.gst_rate || 5.0,
+          company: order.company || 'Dodla',
         };
         return {
+          rowKey: oi.id || oi.product_id || `row-${idx}`,
           product: existingProd,
           qty: oi.qty,
         };
@@ -79,15 +90,15 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
     return calculateOrderTax(activeItems);
   }, [itemRows]);
 
-  const handleQtyChange = (productId: string, newQty: number) => {
+  const handleQtyChange = (rowKey: string, newQty: number) => {
     const clamped = Math.max(0, newQty);
     setItemRows((prev) =>
-      prev.map((r) => (r.product.id === productId ? { ...r, qty: clamped } : r))
+      prev.map((r) => (r.rowKey === rowKey ? { ...r, qty: clamped } : r))
     );
   };
 
-  const handleRemoveItem = (productId: string) => {
-    setItemRows((prev) => prev.filter((r) => r.product.id !== productId));
+  const handleRemoveItem = (rowKey: string) => {
+    setItemRows((prev) => prev.filter((r) => r.rowKey !== rowKey));
   };
 
   const handleAddNewProduct = (prod: Product) => {
@@ -97,7 +108,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
         prev.map((r) => (r.product.id === prod.id ? { ...r, qty: r.qty + 1 } : r))
       );
     } else {
-      setItemRows((prev) => [...prev, { product: prod, qty: 1 }]);
+      setItemRows((prev) => [...prev, { rowKey: prod.id, product: prod, qty: 1 }]);
     }
     setShowAddProductPicker(false);
     setProductSearch('');
@@ -105,20 +116,22 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
 
   const availableProductsToAdd = useMemo(() => {
     const selectedIds = new Set(itemRows.map((r) => r.product.id));
+    const orderCompany = order?.company || 'Dodla';
     return products.filter((p) => {
+      if ((p.company || 'Dodla') !== orderCompany) return false;
       if (selectedIds.has(p.id)) return false;
       if (!productSearch.trim()) return true;
       const q = productSearch.toLowerCase();
       return p.name.toLowerCase().includes(q) || (p.hsn_code && p.hsn_code.includes(q));
     });
-  }, [products, itemRows, productSearch]);
+  }, [products, itemRows, productSearch, order?.company]);
 
   const handleSave = async (shouldPrint = false) => {
     if (!order) return;
 
     const validItems = itemRows.filter((i) => i.qty > 0);
     if (validItems.length === 0) {
-      Alert.alert('Empty Order', 'An order must contain at least 1 item with quantity > 0.');
+      showAlert('Empty Order', 'An order must contain at least 1 item with quantity > 0.');
       return;
     }
 
@@ -137,12 +150,12 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
           await printInvoice(updated);
         }, 300);
       } else {
-        Alert.alert('Order Updated', `Changes to Invoice ${order.invoice_no} have been saved successfully.`);
+        showAlert('Order Updated', `Changes to Invoice ${order.invoice_no} have been saved successfully.`);
         onClose();
       }
     } catch (err: any) {
       setIsSaving(false);
-      Alert.alert('Save Failed', err?.message || 'Could not update order. Please try again.');
+      showAlert('Save Failed', err?.message || 'Could not update order. Please try again.');
     }
   };
 
@@ -226,7 +239,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                 const matchedCategory = categories.find((c) => c.id === row.product.category_id);
 
                 return (
-                  <View key={row.product.id || idx} style={styles.itemCard}>
+                  <View key={row.rowKey} style={styles.itemCard}>
                     <View style={styles.itemCardTop}>
                       <View style={{ flex: 1 }}>
                         <Text style={styles.itemName}>{row.product.name}</Text>
@@ -237,7 +250,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
 
                       <TouchableOpacity
                         style={styles.removeBtn}
-                        onPress={() => handleRemoveItem(row.product.id)}
+                        onPress={() => handleRemoveItem(row.rowKey)}
                       >
                         <Text style={styles.removeBtnText}>🗑️</Text>
                       </TouchableOpacity>
@@ -248,7 +261,7 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                       <View style={styles.stepperContainer}>
                         <TouchableOpacity
                           style={[styles.stepperBtn, row.qty === 0 && styles.stepperBtnDisabled]}
-                          onPress={() => handleQtyChange(row.product.id, row.qty - 1)}
+                          onPress={() => handleQtyChange(row.rowKey, row.qty - 1)}
                           disabled={row.qty === 0}
                         >
                           <Text style={styles.stepperBtnText}>−</Text>
@@ -261,13 +274,13 @@ export const EditOrderModal: React.FC<EditOrderModalProps> = ({
                           selectTextOnFocus
                           onChangeText={(txt) => {
                             const num = parseInt(txt.replace(/\D/g, ''), 10) || 0;
-                            handleQtyChange(row.product.id, num);
+                            handleQtyChange(row.rowKey, num);
                           }}
                         />
 
                         <TouchableOpacity
                           style={styles.stepperBtn}
-                          onPress={() => handleQtyChange(row.product.id, row.qty + 1)}
+                          onPress={() => handleQtyChange(row.rowKey, row.qty + 1)}
                         >
                           <Text style={styles.stepperBtnText}>+</Text>
                         </TouchableOpacity>

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -41,6 +41,12 @@ export const PunchOrderScreen: React.FC = () => {
   const [orderQuantities, setOrderQuantities] = useState<Record<string, number>>({});
   const [isPunching, setIsPunching] = useState(false);
   const [successOrder, setSuccessOrder] = useState<Order | null>(null);
+  const isPunchingRef = useRef(false);
+  const pendingClientOrderIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    pendingClientOrderIdRef.current = null;
+  }, [orderQuantities, shop.id]);
 
   // Scoped categories for this executive's company
   const executiveCategories = useMemo(() => {
@@ -98,6 +104,8 @@ export const PunchOrderScreen: React.FC = () => {
   };
 
   const handlePunch = async () => {
+    if (isPunchingRef.current) return;
+
     const itemsToPunch = Object.entries(orderQuantities)
       .filter(([_, qty]) => qty > 0)
       .map(([productId, qty]) => {
@@ -121,9 +129,18 @@ export const PunchOrderScreen: React.FC = () => {
       }
     }
 
+    if (!pendingClientOrderIdRef.current) {
+      pendingClientOrderIdRef.current = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+        const r = (Math.random() * 16) | 0;
+        return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+      });
+    }
+
+    isPunchingRef.current = true;
+    setIsPunching(true);
     try {
-      setIsPunching(true);
       const createdOrder = await punchOrder({
+        clientOrderId: pendingClientOrderIdRef.current,
         company: executiveCompany,
         routeId,
         routeName,
@@ -134,11 +151,14 @@ export const PunchOrderScreen: React.FC = () => {
         items: itemsToPunch,
       });
 
-      setIsPunching(false);
+      pendingClientOrderIdRef.current = null;
+      setOrderQuantities({});
       setSuccessOrder(createdOrder);
-    } catch (err) {
+    } catch (err: any) {
+      Alert.alert('Punch Failed', err?.message || 'Could not punch order. Please try again.');
+    } finally {
+      isPunchingRef.current = false;
       setIsPunching(false);
-      Alert.alert('Punch Failed', 'Could not punch order. Please try again.');
     }
   };
 
