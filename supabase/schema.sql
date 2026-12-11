@@ -192,27 +192,27 @@ BEGIN
         'status', 'duplicate_ignored'
       );
     END IF;
-  END IF;
+  ELSE
+    -- Legacy client fallback guard (when client_order_id is missing): 1-hour window
+    SELECT id, order_no, invoice_no INTO v_existing_id, v_existing_order_no, v_existing_invoice_no
+    FROM dodla_orders
+    WHERE shop_id IS NOT DISTINCT FROM (CASE WHEN (p_order->>'shop_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (p_order->>'shop_id')::uuid ELSE NULL END)
+      AND executive_name = (p_order->>'executive_name')
+      AND total_qty = GREATEST(0, (p_order->>'total_qty')::int)
+      AND grand_total = (p_order->>'grand_total')::numeric
+      AND created_at >= now() - interval '1 hour'
+    ORDER BY created_at DESC
+    LIMIT 1;
 
-  -- Fallback short-window guard for legacy clients without client_order_id
-  SELECT id, order_no, invoice_no INTO v_existing_id, v_existing_order_no, v_existing_invoice_no
-  FROM dodla_orders
-  WHERE shop_id = (p_order->>'shop_id')::uuid
-    AND executive_name = (p_order->>'executive_name')
-    AND total_qty = GREATEST(0, (p_order->>'total_qty')::int)
-    AND grand_total = (p_order->>'grand_total')::numeric
-    AND created_at >= now() - interval '5 seconds'
-  ORDER BY created_at DESC
-  LIMIT 1;
-
-  IF v_existing_id IS NOT NULL THEN
-    RETURN jsonb_build_object(
-      'id', v_existing_id,
-      'order_no', v_existing_order_no,
-      'invoice_no', v_existing_invoice_no,
-      'company', v_company,
-      'status', 'duplicate_ignored'
-    );
+    IF v_existing_id IS NOT NULL THEN
+      RETURN jsonb_build_object(
+        'id', v_existing_id,
+        'order_no', v_existing_order_no,
+        'invoice_no', v_existing_invoice_no,
+        'company', v_company,
+        'status', 'duplicate_ignored'
+      );
+    END IF;
   END IF;
 
   -- Shared sequential invoice numbering across Dodla & Gopal (KD for Dodla)
@@ -458,26 +458,26 @@ BEGIN
         'status', 'duplicate_ignored'
       );
     END IF;
-  END IF;
+  ELSE
+    -- Legacy client fallback guard (when client_order_id is missing): 1-hour window
+    SELECT id, order_no, invoice_no INTO v_existing_id, v_existing_order_no, v_existing_invoice_no
+    FROM gopal_orders
+    WHERE shop_id IS NOT DISTINCT FROM (CASE WHEN (p_order->>'shop_id') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (p_order->>'shop_id')::uuid ELSE NULL END)
+      AND executive_name = (p_order->>'executive_name')
+      AND total_qty = GREATEST(0, (p_order->>'total_qty')::int)
+      AND grand_total = (p_order->>'grand_total')::numeric
+      AND created_at >= now() - interval '1 hour'
+    ORDER BY created_at DESC
+    LIMIT 1;
 
-  -- Fallback short-window guard for legacy clients without client_order_id
-  SELECT id, order_no, invoice_no INTO v_existing_id, v_existing_order_no, v_existing_invoice_no
-  FROM gopal_orders
-  WHERE shop_id = (p_order->>'shop_id')::uuid
-    AND executive_name = (p_order->>'executive_name')
-    AND total_qty = GREATEST(0, (p_order->>'total_qty')::int)
-    AND grand_total = (p_order->>'grand_total')::numeric
-    AND created_at >= now() - interval '5 seconds'
-  ORDER BY created_at DESC
-  LIMIT 1;
-
-  IF v_existing_id IS NOT NULL THEN
-    RETURN jsonb_build_object(
-      'id', v_existing_id,
-      'order_no', v_existing_order_no,
-      'invoice_no', v_existing_invoice_no,
-      'status', 'duplicate_ignored'
-    );
+    IF v_existing_id IS NOT NULL THEN
+      RETURN jsonb_build_object(
+        'id', v_existing_id,
+        'order_no', v_existing_order_no,
+        'invoice_no', v_existing_invoice_no,
+        'status', 'duplicate_ignored'
+      );
+    END IF;
   END IF;
   -- Shared sequential invoice numbering across Dodla & Gopal (KG for Gopal)
   v_invoice_no := 'KG-2627-' || lpad(nextval('shared_invoice_no_seq')::text, 6, '0');
